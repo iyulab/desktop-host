@@ -26,6 +26,26 @@ public sealed class TrashTests : IDisposable
         Assert.Throws<FileNotFoundException>(() => Trash.Move(Path.Combine(_root, "never-made.txt")));
     }
 
+    [Fact]
+    public void A_move_cancelled_before_it_starts_throws_and_leaves_the_item()
+    {
+        var item = Path.Combine(_root, "keep.txt");
+        File.WriteAllText(item, "x");
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+
+        Assert.ThrowsAny<OperationCanceledException>(() => Trash.Move(item, progress: null, cancel.Token));
+        Assert.True(File.Exists(item));
+    }
+
+    [Fact]
+    public void The_share_done_is_a_ratio_and_zero_while_the_total_is_unknown()
+    {
+        Assert.Equal(0, new TrashProgress(5, 0).Fraction);
+        Assert.Equal(0.25, new TrashProgress(1, 4).Fraction);
+        Assert.Equal(1, new TrashProgress(9, 4).Fraction);
+    }
+
     // --- the macOS Trash (the system's own move, so it runs on a Mac only) ---
 
     [Fact]
@@ -50,6 +70,22 @@ public sealed class TrashTests : IDisposable
             try { File.Delete(landed); }
             catch (IOException) { /* the Trash is the person's; one file of the test left in it is no harm */ }
         }
+    }
+
+    [Fact]
+    public void On_a_Mac_the_progress_reports_the_start_and_the_whole()
+    {
+        Assert.SkipUnless(OperatingSystem.IsMacOS(), "the macOS Trash");
+        var item = Path.Combine(_root, "progress " + Guid.NewGuid().ToString("N") + ".txt");
+        File.WriteAllText(item, "x");
+        var seen = new List<TrashProgress>();
+
+        var trashed = Trash.Move(item, new SynchronousProgress(seen.Add));
+
+        Assert.Equal([new TrashProgress(0, 1), new TrashProgress(1, 1)], seen);
+        Assert.False(File.Exists(item));
+        Trash.PutBack(trashed);
+        Assert.Equal("x", File.ReadAllText(item));
     }
 
     [Fact]
@@ -128,6 +164,118 @@ public sealed class TrashTests : IDisposable
             record);
     }
 
+    // --- putting an item back (the undo of a move to the trash) ---
+
+    [Fact]
+    public void A_file_put_back_is_where_it_was_with_its_content_and_its_record_is_gone()
+    {
+        var trash = Path.Combine(_root, "Trash");
+        var item = Path.Combine(_root, "work", "a report.txt");
+        Directory.CreateDirectory(Path.GetDirectoryName(item)!);
+        File.WriteAllText(item, "content");
+
+        var trashed = FreedesktopTrash.Move(item, trash);
+        Assert.Equal(item, trashed.OriginalPath);
+        Assert.Equal(Path.Combine(trash, "files", "a report.txt"), trashed.TrashPath);
+        Assert.Equal(Path.Combine(trash, "info", "a report.txt.trashinfo"), trashed.RecordPath);
+
+        Trash.PutBack(trashed, t => FreedesktopTrash.Holds(trash, t));
+
+        Assert.Equal("content", File.ReadAllText(item));
+        Assert.False(File.Exists(trashed.TrashPath));
+        Assert.False(File.Exists(trashed.RecordPath));
+    }
+
+    [Fact]
+    public void A_folder_is_put_back_whole_and_a_folder_that_held_it_and_went_is_made_again()
+    {
+        var trash = Path.Combine(_root, "Trash");
+        var folder = Path.Combine(_root, "projects", "photos");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "p.jpg"), "x");
+
+        var trashed = FreedesktopTrash.Move(folder, trash);
+        Directory.Delete(Path.Combine(_root, "projects"));
+
+        Trash.PutBack(trashed, t => FreedesktopTrash.Holds(trash, t));
+
+        Assert.Equal("x", File.ReadAllText(Path.Combine(folder, "p.jpg")));
+    }
+
+    [Fact]
+    public void Something_at_the_original_place_keeps_the_item_in_the_trash_and_says_so()
+    {
+        var trash = Path.Combine(_root, "Trash");
+        var item = Path.Combine(_root, "notes.md");
+        File.WriteAllText(item, "old");
+        var trashed = FreedesktopTrash.Move(item, trash);
+        File.WriteAllText(item, "new");
+
+        var refused = Assert.Throws<TrashException>(() => Trash.PutBack(trashed, t => FreedesktopTrash.Holds(trash, t)));
+
+        Assert.Equal(TrashException.Occupied, refused.Reason);
+        Assert.Equal("new", File.ReadAllText(item));
+        Assert.Equal("old", File.ReadAllText(trashed.TrashPath));
+    }
+
+    [Fact]
+    public void An_item_no_longer_in_the_trash_is_not_found_and_a_handle_outside_a_trash_is_refused()
+    {
+        var trash = Path.Combine(_root, "Trash");
+        var item = Path.Combine(_root, "gone.txt");
+        File.WriteAllText(item, "x");
+        var trashed = FreedesktopTrash.Move(item, trash);
+        File.Delete(trashed.TrashPath);   // the trash was emptied
+
+        Assert.Throws<FileNotFoundException>(() => Trash.PutBack(trashed, t => FreedesktopTrash.Holds(trash, t)));
+
+        // A handle naming an ordinary file is not a trash item: a put-back would move any file to any path.
+        var ordinary = Path.Combine(_root, "ordinary.txt");
+        File.WriteAllText(ordinary, "x");
+        Assert.Throws<ArgumentException>(() => Trash.PutBack(new TrashedItem(Path.Combine(_root, "elsewhere.txt"), ordinary, null)));
+        Assert.True(File.Exists(ordinary));
+    }
+
+    [Fact]
+    public void A_handle_that_leaves_the_trash_or_names_another_files_record_is_refused()
+    {
+        var (bin, record) = OperatingSystem.IsWindows()
+            ? (@"C:\$Recycle.Bin\S-1-5-21-1", @"C:\$Recycle.Bin\S-1-5-21-1\$IAB12CD.txt")
+            : OperatingSystem.IsMacOS()
+                ? (Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".Trash"), (string?)null)
+                : (Path.Combine(FreedesktopTrash.HomeTrash(), "files"), Path.Combine(FreedesktopTrash.HomeTrash(), "info", "$RAB12CD.txt.trashinfo"));
+        var item = new TrashedItem(Path.Combine(_root, "a.txt"), Path.Combine(bin, "$RAB12CD.txt"), record);
+
+        Assert.True(Trash.IsInsideATrash(item));
+        Assert.False(Trash.IsInsideATrash(item with { TrashPath = Path.Combine(bin, "..", "outside.txt") }));
+        Assert.False(Trash.IsInsideATrash(item with { RecordPath = Path.Combine(_root, "someone-elses.txt") }));
+    }
+
+    [Fact]
+    public void On_a_Mac_a_file_moved_to_the_Trash_is_put_back_by_the_public_calls()
+    {
+        Assert.SkipUnless(OperatingSystem.IsMacOS(), "the macOS Trash");
+        var item = Path.Combine(_root, "work", "undo me " + Guid.NewGuid().ToString("N") + ".txt");
+        Directory.CreateDirectory(Path.GetDirectoryName(item)!);
+        File.WriteAllText(item, "content");
+
+        var trashed = Trash.Move(item);
+        Assert.False(File.Exists(item));
+        Assert.Null(trashed.RecordPath);
+
+        Trash.PutBack(trashed);
+
+        Assert.Equal("content", File.ReadAllText(item));
+        Assert.False(File.Exists(trashed.TrashPath));
+    }
+
+    [Fact]
+    public void The_Recycle_Bin_record_is_the_I_file_beside_the_R_file()
+    {
+        Assert.Equal(Path.Combine("bin", "$IAB12CD.txt"), RecycleBinRecord.Of(Path.Combine("bin", "$RAB12CD.txt")));
+        Assert.Null(RecycleBinRecord.Of(Path.Combine("bin", "plain.txt")));
+    }
+
     // --- the Recycle Bin (Windows) ---
 
     // Opt-in: every run leaves its two items in this account's real Recycle Bin, and emptying it is the person's to do. Run it
@@ -142,11 +290,19 @@ public sealed class TrashTests : IDisposable
         Directory.CreateDirectory(folder);
         File.WriteAllText(Path.Combine(folder, "inside.txt"), "y");
 
-        Trash.Move(file);
-        Trash.Move(folder);
+        var trashedFile = Trash.Move(file);
+        var trashedFolder = Trash.Move(folder);
 
         Assert.False(File.Exists(file));
         Assert.False(Directory.Exists(folder));
+        Assert.Contains(@"\$Recycle.Bin\", trashedFile.TrashPath, StringComparison.OrdinalIgnoreCase);
+        Assert.True(File.Exists(trashedFile.RecordPath), "the $I record sits beside the $R item");
+
+        Trash.PutBack(trashedFile);
+        Trash.PutBack(trashedFolder);
+        Assert.Equal("x", File.ReadAllText(file));
+        Assert.Equal("y", File.ReadAllText(Path.Combine(folder, "inside.txt")));
+        Assert.False(File.Exists(trashedFile.RecordPath));
     }
 
     [Fact]
@@ -161,4 +317,65 @@ public sealed class TrashTests : IDisposable
         Assert.Equal(unchecked((int)0x80004004), sink.PreDeleteItem(0, 0));
         Assert.True(sink.RefusedPermanentDelete, "a delete the shell would not recycle is refused, never let through");
     }
+
+    [Fact]
+    public void The_sink_counts_the_walk_passes_the_shells_counts_on_and_aborts_at_its_next_report_once_cancelled()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var seen = new List<TrashProgress>();
+        using var cancel = new CancellationTokenSource();
+        var sink = new RecycleOnlySink(new SynchronousProgress(seen.Add), cancel.Token);
+
+        Assert.Equal(0, sink.UpdateProgress(0, 0));
+        Assert.Equal(0, sink.UpdateProgress(0, 0));
+        Assert.Equal(0, sink.UpdateProgress(100, 40));
+        Assert.Equal(0, sink.PostDeleteItem(0, 0, 0, 0));
+        cancel.Cancel();
+        Assert.Equal(unchecked((int)0x80004004), sink.UpdateProgress(100, 41));
+        Assert.Equal(unchecked((int)0x80004004), sink.PreDeleteItem(WindowsRecycleBin.TsfDeleteRecycleIfPossible, 0));
+
+        Assert.True(sink.Cancelled);
+        Assert.False(sink.RefusedPermanentDelete, "a cancel is not a refused permanent delete");
+        Assert.Equal([new TrashProgress(1, 0), new TrashProgress(2, 0), new TrashProgress(40, 100), new TrashProgress(41, 100)], seen);
+    }
+
+    // Opt-in like the test above. The shell walks a folder's items before it moves it: the walk is reported item by item with the
+    // total still 0, a cancel during it leaves the folder whole where it was, and a move left alone ends on a report of the whole.
+    [Fact]
+    public void On_Windows_a_folder_of_many_files_reports_its_walk_and_a_cancel_during_it_leaves_the_folder_whole()
+    {
+        if (!OperatingSystem.IsWindows() || Environment.GetEnvironmentVariable("DESKTOPHOST_TRASH_LIVE") != "1") return;
+        string Many(string name)
+        {
+            var folder = Path.Combine(_root, name);
+            Directory.CreateDirectory(folder);
+            for (var i = 0; i < 3000; i++) File.WriteAllText(Path.Combine(folder, $"f{i}.txt"), "x");
+            return folder;
+        }
+
+        var stopped = Many("stopped");
+        var seen = new List<TrashProgress>();
+        using var cancel = new CancellationTokenSource();
+        Assert.ThrowsAny<OperationCanceledException>(() => Trash.Move(stopped, new SynchronousProgress(p =>
+        {
+            seen.Add(p);
+            if (seen.Count == 100) cancel.Cancel();
+        }), cancel.Token));
+        Assert.True(seen.Take(100).All(p => p.WorkTotal == 0) && seen[99].WorkDone == 100, "the walk counts the items it has seen, the total still unknown");
+        Assert.Equal(3000, Directory.GetFiles(stopped).Length);
+
+        var moved = Many("moved");
+        var reports = new List<TrashProgress>();
+        var trashed = Trash.Move(moved, new SynchronousProgress(reports.Add));
+        Assert.False(Directory.Exists(moved));
+        Assert.True(reports[^1].WorkTotal > 0 && reports[^1].Fraction == 1, "the move ends on the whole");
+        Trash.PutBack(trashed);
+        Assert.Equal(3000, Directory.GetFiles(moved).Length);
+    }
+}
+
+/// <summary>An <see cref="IProgress{T}"/> that reports on the caller's thread (the standard one posts to a context).</summary>
+internal sealed class SynchronousProgress(Action<TrashProgress> report) : IProgress<TrashProgress>
+{
+    public void Report(TrashProgress value) => report(value);
 }

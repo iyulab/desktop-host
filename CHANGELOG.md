@@ -6,6 +6,32 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `Trash.PutBack(TrashedItem)` — the undo of a move to the trash, as File Explorer's and Finder's Undo: the item goes back to where it
+  was (a folder that held it and has since gone is made again) and the trash's own record of it is removed (the Recycle Bin's `$I`
+  file, the `.trashinfo` record). Something at the original place now keeps the item in the trash (`TrashException.Occupied`, new);
+  an item no longer in the trash is `FileNotFoundException`; a handle whose place is not inside a trash, or whose record is not that item's, is refused, since a put-back
+  moves a file to the path the handle names.
+- `Trash.Move(path, progress, cancellationToken)` — a move to the trash that reports how far it has come (`TrashProgress`: work done
+  of the total, in the platform's units, with `Fraction`) and stops when cancelled. On Windows the shell first walks a folder's every
+  item — seconds per few thousand files, minutes for hundreds of thousands — then moves it; the walk is reported item by item (the
+  total still 0) and a cancel during it leaves the folder where it was, whole. On macOS and Linux the move is one step: progress is
+  reported at its start and end, and a cancel is taken before it starts.
+- `FileNames` (DesktopHost.Files): names that differ only in Unicode normalization form are one name. `AreSame` compares two
+  names once both are composed (case as the caller says); `FindEntry(directory, name)` returns the entry a typed name means, spelled
+  as the directory lists it (an exact spelling first, else the one entry with the same composed name; none when two entries differ
+  only in form); `ResolvePath` does that for every segment of a path. A volume that compares code points (NTFS, ext4, a network
+  share) does not open a decomposed name by its composed spelling, and a change notification reports the stored spelling — so a
+  caller that opens, moves or records a typed path resolves it first.
+
+### Changed
+
+- **Breaking** — `Trash.Move` returns a `TrashedItem` (`OriginalPath`, `TrashPath` — where the platform put it — and `RecordPath`, the
+  trash's record beside it where the platform keeps one) instead of nothing. On Windows the place comes from the shell's own report of
+  the recycled item; on macOS from the system's move; on Linux it is the home trash's `files/` entry. Migration: a call that ignores
+  the result keeps compiling; keep the result to offer an undo.
+
 ## [0.8.0] - 2026-11-21
 
 ### Build
