@@ -33,7 +33,28 @@ public static class Trash
     /// <exception cref="FileNotFoundException">Nothing is at the path.</exception>
     /// <exception cref="TrashException">The platform did not move it to its trash; the item is where it was.</exception>
     /// <exception cref="PlatformNotSupportedException">This platform has no trash this package can use.</exception>
-    public static TrashedItem Move(string path)
+    public static TrashedItem Move(string path) => Move(path, progress: null, CancellationToken.None);
+
+    /// <summary>
+    /// Moves <paramref name="path"/> (a file or a folder) to the trash, reporting how far it has come and stopping when asked.
+    /// </summary>
+    /// <remarks>
+    /// On Windows the shell first walks a folder's every item — the long part for a folder with many files: <paramref name="progress"/>
+    /// receives one report per item it has seen (<see cref="TrashProgress.WorkDone"/> growing while <see cref="TrashProgress.WorkTotal"/>
+    /// is still 0) — and then moves the folder to the Recycle Bin, ending on a report of the whole. A cancel is taken at the shell's next
+    /// report: during the walk the item stays where it was, whole; a cancel that comes after the move changes nothing. Elsewhere the move
+    /// is one step: the progress is reported at its start and its end, and a cancel is taken only before it starts.
+    /// </remarks>
+    /// <param name="path">An absolute path to an existing file or folder.</param>
+    /// <param name="progress">Receives <see cref="TrashProgress"/> reports, on a thread of the call's own; may be null.</param>
+    /// <param name="cancellationToken">Stops the move; the call then throws <see cref="OperationCanceledException"/>.</param>
+    /// <returns>Where the item is now — what <see cref="PutBack(TrashedItem)"/> takes to put it back.</returns>
+    /// <exception cref="ArgumentException">The path is empty or not absolute.</exception>
+    /// <exception cref="FileNotFoundException">Nothing is at the path.</exception>
+    /// <exception cref="TrashException">The platform did not move it to its trash; the item is where it was.</exception>
+    /// <exception cref="OperationCanceledException">The move was cancelled; the item is where it was.</exception>
+    /// <exception cref="PlatformNotSupportedException">This platform has no trash this package can use.</exception>
+    public static TrashedItem Move(string path, IProgress<TrashProgress>? progress, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (!Path.IsPathFullyQualified(path))
@@ -42,23 +63,28 @@ public static class Trash
         if (!File.Exists(full) && !Directory.Exists(full))
             throw new FileNotFoundException("Nothing is at this path.", full);
 
+        cancellationToken.ThrowIfCancellationRequested();
+
         if (OperatingSystem.IsWindows())
-            return WindowsRecycleBin.Move(full);
-        if (OperatingSystem.IsLinux())
-            return FreedesktopTrash.Move(full, FreedesktopTrash.HomeTrash());
-        if (OperatingSystem.IsMacOS())
-            return new TrashedItem(full, MacTrash.Move(full), null);
-        throw new PlatformNotSupportedException("Moving to the trash is not supported on this platform yet.");
+            return WindowsRecycleBin.Move(full, progress, cancellationToken);
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
+            throw new PlatformNotSupportedException("Moving to the trash is not supported on this platform yet.");
+        progress?.Report(new TrashProgress(0, 1));
+        var moved = OperatingSystem.IsMacOS()
+            ? new TrashedItem(full, MacTrash.Move(full), null)
+            : FreedesktopTrash.Move(full, FreedesktopTrash.HomeTrash());
+        progress?.Report(new TrashProgress(1, 1));
+        return moved;
     }
 
     /// <summary>
-    /// Puts an item <see cref="Move"/> moved back where it was — the undo of a move to the trash, as File Explorer's and Finder's
+    /// Puts an item <see cref="Move(string)"/> moved back where it was — the undo of a move to the trash, as File Explorer's and Finder's
     /// Undo do. The trash's own record of the item (the Recycle Bin's <c>$I</c> file, the <c>.trashinfo</c> record) is removed.
     /// A folder that held the item and has since gone is made again.
     /// </summary>
-    /// <param name="item">What <see cref="Move"/> returned.</param>
+    /// <param name="item">What <see cref="Move(string)"/> returned.</param>
     /// <exception cref="ArgumentException">The item's place in the trash is not inside a trash (the handle is not one
-    /// <see cref="Move"/> gave), or a path is not absolute.</exception>
+    /// <see cref="Move(string)"/> gave), or a path is not absolute.</exception>
     /// <exception cref="FileNotFoundException">The item is no longer in the trash (it was emptied, or put back already).</exception>
     /// <exception cref="TrashException"><see cref="TrashException.Occupied"/>: something is at the original place now; the item stays
     /// in the trash. <see cref="TrashException.Refused"/>: the platform refused the move back.</exception>
@@ -125,7 +151,20 @@ public static class Trash
 /// </summary>
 public sealed record TrashedItem(string OriginalPath, string TrashPath, string? RecordPath);
 
-/// <summary>Why <see cref="Trash.Move"/> did not move an item; the item is where it was.</summary>
+/// <summary>
+/// How far a move to the trash has come: <see cref="WorkDone"/> of <see cref="WorkTotal"/>, in the platform's own units. On Windows the
+/// shell walks a folder's items first, reported as the items seen so far with the total still 0 (a caller that counted the folder
+/// itself can show a share), then reports the whole; elsewhere it is 0 of 1, then 1 of 1.
+/// </summary>
+/// <param name="WorkDone">The work done so far — on Windows, while <paramref name="WorkTotal"/> is 0, the items seen so far.</param>
+/// <param name="WorkTotal">All the work the move will take; 0 while the platform is still sizing it.</param>
+public readonly record struct TrashProgress(long WorkDone, long WorkTotal)
+{
+    /// <summary>The share done, from 0 to 1; 0 while <see cref="WorkTotal"/> is unknown.</summary>
+    public double Fraction => WorkTotal > 0 ? Math.Clamp((double)WorkDone / WorkTotal, 0, 1) : 0;
+}
+
+/// <summary>Why <see cref="Trash.Move(string)"/> did not move an item; the item is where it was.</summary>
 public sealed class TrashException : IOException
 {
     /// <summary>The platform would not keep this item in its trash (too large, a drive or file system without one).</summary>
