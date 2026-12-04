@@ -83,7 +83,7 @@ public static class Trash
     /// A folder that held the item and has since gone is made again.
     /// </summary>
     /// <param name="item">What <see cref="Move(string)"/> returned.</param>
-    /// <exception cref="ArgumentException">The item's place in the trash is not inside a trash (the handle is not one
+    /// <exception cref="ArgumentException">The item's place is not inside a trash, or its record is not that item's (the handle is not one
     /// <see cref="Move(string)"/> gave), or a path is not absolute.</exception>
     /// <exception cref="FileNotFoundException">The item is no longer in the trash (it was emptied, or put back already).</exception>
     /// <exception cref="TrashException"><see cref="TrashException.Occupied"/>: something is at the original place now; the item stays
@@ -128,13 +128,17 @@ public static class Trash
     /// <summary>
     /// Whether the handle names a place in a trash: the Recycle Bin (<c>$Recycle.Bin</c>), a Mac Trash (<c>~/.Trash</c>, a volume's
     /// <c>.Trashes</c>), or the freedesktop home trash's <c>files/</c> with its record in <c>info/</c>. A put-back moves a file to
-    /// a path the caller names, so the source has to be one the trash holds.
+    /// a path the caller names, so the source has to be one the trash holds — spelled out (no <c>..</c> that leaves the trash again) —
+    /// and the record it removes has to be that item's own.
     /// </summary>
     internal static bool IsInsideATrash(TrashedItem item)
     {
         var at = item.TrashPath;
+        if (!string.Equals(Path.GetFullPath(at), at, StringComparison.Ordinal)) return false;
         if (OperatingSystem.IsWindows())
-            return at.Contains(@"\$Recycle.Bin", StringComparison.OrdinalIgnoreCase);
+            return at.Contains(@"\$Recycle.Bin\", StringComparison.OrdinalIgnoreCase)
+                && (item.RecordPath is null || string.Equals(item.RecordPath, RecycleBinRecord.Of(at), StringComparison.OrdinalIgnoreCase));
+        if (OperatingSystem.IsMacOS() && item.RecordPath is not null) return false;   // the system keeps the record there
         if (OperatingSystem.IsMacOS())
         {
             var home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".Trash") + "/";

@@ -11,7 +11,7 @@ All notable changes to this project are documented here. The format follows
 - `Trash.PutBack(TrashedItem)` — the undo of a move to the trash, as File Explorer's and Finder's Undo: the item goes back to where it
   was (a folder that held it and has since gone is made again) and the trash's own record of it is removed (the Recycle Bin's `$I`
   file, the `.trashinfo` record). Something at the original place now keeps the item in the trash (`TrashException.Occupied`, new);
-  an item no longer in the trash is `FileNotFoundException`; a handle whose place is not inside a trash is refused, since a put-back
+  an item no longer in the trash is `FileNotFoundException`; a handle whose place is not inside a trash, or whose record is not that item's, is refused, since a put-back
   moves a file to the path the handle names.
 - `Trash.Move(path, progress, cancellationToken)` — a move to the trash that reports how far it has come (`TrashProgress`: work done
   of the total, in the platform's units, with `Fraction`) and stops when cancelled. On Windows the shell first walks a folder's every

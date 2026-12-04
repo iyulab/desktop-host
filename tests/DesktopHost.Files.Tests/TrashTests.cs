@@ -237,6 +237,21 @@ public sealed class TrashTests : IDisposable
     }
 
     [Fact]
+    public void A_handle_that_leaves_the_trash_or_names_another_files_record_is_refused()
+    {
+        var (bin, record) = OperatingSystem.IsWindows()
+            ? (@"C:\$Recycle.Bin\S-1-5-21-1", @"C:\$Recycle.Bin\S-1-5-21-1\$IAB12CD.txt")
+            : OperatingSystem.IsMacOS()
+                ? (Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".Trash"), (string?)null)
+                : (Path.Combine(FreedesktopTrash.HomeTrash(), "files"), Path.Combine(FreedesktopTrash.HomeTrash(), "info", "$RAB12CD.txt.trashinfo"));
+        var item = new TrashedItem(Path.Combine(_root, "a.txt"), Path.Combine(bin, "$RAB12CD.txt"), record);
+
+        Assert.True(Trash.IsInsideATrash(item));
+        Assert.False(Trash.IsInsideATrash(item with { TrashPath = Path.Combine(bin, "..", "outside.txt") }));
+        Assert.False(Trash.IsInsideATrash(item with { RecordPath = Path.Combine(_root, "someone-elses.txt") }));
+    }
+
+    [Fact]
     public void On_a_Mac_a_file_moved_to_the_Trash_is_put_back_by_the_public_calls()
     {
         Assert.SkipUnless(OperatingSystem.IsMacOS(), "the macOS Trash");
