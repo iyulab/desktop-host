@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `FileRetry.DeleteDirectory` and `FileRetry.TryDeleteDirectory` delete a folder that carries the read-only attribute on Windows, as
+  the Windows shell does. `RemoveDirectory` refused such a folder with «access denied», which the retry window then retried to its
+  end. The attribute is cleared on the folder and the folders below it before the delete; a read-only *file* inside still refuses
+  it, and nothing behind a junction or symbolic link inside is changed.
+
 ## [0.9.0] - 2026-12-04
 
 ### Added

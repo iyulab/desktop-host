@@ -19,7 +19,89 @@ public sealed class FileRetryTests : IDisposable
 
     public void Dispose()
     {
-        if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
+        if (!Directory.Exists(_root)) return;
+        foreach (var entry in new DirectoryInfo(_root).EnumerateFileSystemInfos("*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 }))
+            entry.Attributes &= ~FileAttributes.ReadOnly;
+        Directory.Delete(_root, recursive: true);
+    }
+
+    private static FileRetryOptions OneAttempt { get; } = new(TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero);
+
+    // Windows: the read-only attribute on a folder is no protection to the shell, which deletes such a folder; RemoveDirectory refuses
+    // it with «access denied», and no retry outlasts that. One attempt is enough once the attribute is cleared.
+    [Fact]
+    public void DeleteDirectory_deletes_an_empty_read_only_folder_at_once()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "the read-only attribute on a Windows folder");
+        var dir = Directory.CreateDirectory(Path.Combine(_root, "read-only"));
+        dir.Attributes |= FileAttributes.ReadOnly;
+
+        FileRetry.DeleteDirectory(dir.FullName, _logger, OneAttempt);
+
+        Assert.False(Directory.Exists(dir.FullName));
+    }
+
+    [Fact]
+    public void DeleteDirectory_deletes_read_only_folders_inside()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "the read-only attribute on a Windows folder");
+        var dir = Directory.CreateDirectory(Path.Combine(_root, "outer"));
+        var inner = Directory.CreateDirectory(Path.Combine(dir.FullName, "a", "b"));
+        File.WriteAllText(Path.Combine(inner.FullName, "plain.txt"), "x");
+        inner.Attributes |= FileAttributes.ReadOnly;
+        inner.Parent!.Attributes |= FileAttributes.ReadOnly;
+
+        FileRetry.DeleteDirectory(dir.FullName, _logger, OneAttempt);
+
+        Assert.False(Directory.Exists(dir.FullName));
+    }
+
+    [Fact]
+    public void TryDeleteDirectory_without_retry_deletes_an_empty_read_only_folder()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "the read-only attribute on a Windows folder");
+        var dir = Directory.CreateDirectory(Path.Combine(_root, "read-only-try"));
+        dir.Attributes |= FileAttributes.ReadOnly;
+
+        Assert.True(FileRetry.TryDeleteDirectory(dir.FullName, _logger, recursive: false));
+        Assert.False(Directory.Exists(dir.FullName));
+    }
+
+    [Fact]
+    public void DeleteDirectory_leaves_the_read_only_attribute_of_what_a_junction_inside_points_at()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "an NTFS junction");
+        var target = Directory.CreateDirectory(Path.Combine(_root, "elsewhere"));
+        target.Attributes |= FileAttributes.ReadOnly;
+        var dir = Directory.CreateDirectory(Path.Combine(_root, "with-link"));
+        var link = Path.Combine(dir.FullName, "link");
+        using (var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{target.FullName}\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!)
+        {
+            mklink.WaitForExit();
+            Assert.Equal(0, mklink.ExitCode);
+        }
+
+        // Whether the delete itself succeeds is Directory.Delete's (on .NET 10 a folder holding a junction is refused, «The parameter
+        // is incorrect»); what this delete promises is that it changes nothing behind the link.
+        _ = Record.Exception(() => FileRetry.DeleteDirectory(dir.FullName, _logger, OneAttempt));
+
+        Assert.True(Directory.Exists(target.FullName));
+        Assert.True((new DirectoryInfo(target.FullName).Attributes & FileAttributes.ReadOnly) != 0);
+        if (Directory.Exists(link)) Directory.Delete(link); // the junction alone, for Dispose
+    }
+
+    [Fact]
+    public void DeleteDirectory_still_refuses_a_read_only_file_inside()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "the read-only attribute on a Windows file");
+        var dir = Directory.CreateDirectory(Path.Combine(_root, "holds-read-only-file"));
+        var file = Path.Combine(dir.FullName, "kept.txt");
+        File.WriteAllText(file, "x");
+        new FileInfo(file).IsReadOnly = true;
+
+        var refused = Record.Exception(() => FileRetry.DeleteDirectory(dir.FullName, _logger, OneAttempt));
+        Assert.True(refused is IOException or UnauthorizedAccessException, refused?.ToString() ?? "no exception");
+        Assert.True(File.Exists(file));
     }
 
     [Fact]
