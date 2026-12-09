@@ -69,11 +69,18 @@ public static partial class FileRetry
         Run(() => File.Move(source, destination, overwrite), "File.Move", $"{source} -> {destination}", logger, options);
 
     /// <summary>Deletes a directory and everything in it, retrying through a transient lock on any file inside.</summary>
+    /// <remarks>
+    /// On Windows a directory carrying the read-only attribute is deleted too, as the platform's file manager deletes it: the shell
+    /// does not treat that attribute as a protection on a folder (it marks a customized folder, and a sync client sets it on folders
+    /// it manages), while <c>RemoveDirectory</c> refuses such a folder with «access denied» — a refusal no retry outlasts. The attribute
+    /// is cleared on the directory and on every directory below it — not on files, and not on anything behind a junction or symbolic
+    /// link inside. A read-only file inside still refuses the delete.
+    /// </remarks>
     /// <param name="path">The directory to delete.</param>
     /// <param name="logger">Receives a Warning per retry; optional.</param>
     /// <param name="options">The retry budget; <see cref="FileRetryOptions.Default"/> when omitted.</param>
     public static void DeleteDirectory(string path, ILogger? logger = null, FileRetryOptions? options = null) =>
-        Run(() => Directory.Delete(path, recursive: true), "Directory.Delete", path, logger, options);
+        Run(() => DeleteDirectoryTree(path, recursive: true), "Directory.Delete", path, logger, options);
 
     /// <summary>Moves a directory, retrying through a transient lock on any file inside.</summary>
     /// <param name="source">The directory to move.</param>
@@ -107,7 +114,27 @@ public static partial class FileRetry
     /// <param name="options">The retry budget when <paramref name="retry"/> is set; <see cref="FileRetryOptions.Default"/> when omitted.</param>
     /// <returns><c>true</c> when the directory was deleted.</returns>
     public static bool TryDeleteDirectory(string path, ILogger? logger = null, bool retry = false, bool recursive = true, FileRetryOptions? options = null) =>
-        TryRun(() => { if (retry) DeleteDirectory(path, logger, options); else Directory.Delete(path, recursive); }, "Directory.Delete", path, logger);
+        TryRun(() => { if (retry) DeleteDirectory(path, logger, options); else DeleteDirectoryTree(path, recursive); }, "Directory.Delete", path, logger);
+
+    /// <summary><see cref="Directory.Delete(string, bool)"/> after the read-only attribute is cleared from the directories it removes (Windows).</summary>
+    private static void DeleteDirectoryTree(string path, bool recursive)
+    {
+        if (OperatingSystem.IsWindows()) ClearDirectoryReadOnly(new DirectoryInfo(path), recursive);
+        Directory.Delete(path, recursive);
+    }
+
+    private static void ClearDirectoryReadOnly(DirectoryInfo directory, bool recursive)
+    {
+        if (!directory.Exists) return; // Directory.Delete reports the missing directory itself
+        if ((directory.Attributes & FileAttributes.ReadOnly) != 0) directory.Attributes &= ~FileAttributes.ReadOnly;
+        if (!recursive) return;
+        foreach (var child in directory.EnumerateDirectories("*", new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = true }))
+        {
+            // What a junction or symbolic link points at is not this delete's: it is left as it is.
+            if (child.LinkTarget is not null) continue;
+            ClearDirectoryReadOnly(child, recursive: true);
+        }
+    }
 
     private static bool TryRun(Action operation, string operationName, string context, ILogger? logger)
     {
