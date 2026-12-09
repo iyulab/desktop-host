@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-09
+
 ### Fixed
 
 - `FileRetry.DeleteDirectory` and `FileRetry.TryDeleteDirectory` delete a folder that carries the read-only attribute on Windows, as
@@ -225,7 +227,8 @@ All notable changes to this project are documented here. The format follows
   best-effort `TryDeleteFile` / `TryDeleteDirectory`.
 - `DesktopHost.Files`: `FileLockHolders` — names the processes holding a file open, via the Windows Restart Manager.
 
-[Unreleased]: https://github.com/iyulab/desktop-host/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/iyulab/desktop-host/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/iyulab/desktop-host/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/iyulab/desktop-host/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/iyulab/desktop-host/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/iyulab/desktop-host/compare/v0.6.0...v0.7.0
