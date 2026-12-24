@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-24
+
 ### Fixed
 
 - `Trash.Move` on macOS moves a file or folder whose name has Korean, accented or other composable characters on a FAT32 or exFAT volume.
