@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Text;
 
@@ -109,6 +110,69 @@ public sealed class TrashTests : IDisposable
             var landed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".Trash", Path.GetFileName(folder));
             try { if (Directory.Exists(landed)) Directory.Delete(landed, recursive: true); }
             catch (IOException) { /* the Trash is the person's; one folder of the test left in it is no harm */ }
+        }
+    }
+
+    [Fact]
+    public void On_a_Mac_a_link_to_a_folder_goes_to_the_Trash_and_the_folder_stays()
+    {
+        Assert.SkipUnless(OperatingSystem.IsMacOS(), "the macOS Trash");
+        var folder = Path.Combine(_root, "kept");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "p.txt"), "x");
+        var link = Path.Combine(_root, "link " + Guid.NewGuid().ToString("N"));
+        Directory.CreateSymbolicLink(link, folder);
+
+        var trashed = Trash.Move(link);
+
+        Assert.Null(new DirectoryInfo(link).LinkTarget);
+        Assert.True(File.Exists(Path.Combine(folder, "p.txt")));
+        new DirectoryInfo(trashed.TrashPath).Delete();
+    }
+
+    /// <summary>
+    /// FAT and exFAT keep a name's code points and find it by them. A name written composed — as Windows writes Korean or accented names —
+    /// goes to that volume's trash and back, a file and a folder, given in either form.
+    /// </summary>
+    [Theory]
+    [InlineData("MS-DOS FAT32")]
+    [InlineData("ExFAT")]
+    public void On_a_Mac_a_composed_name_on_a_FAT_volume_goes_to_the_Trash_and_back(string fileSystem)
+    {
+        Assert.SkipUnless(OperatingSystem.IsMacOS(), "the macOS Trash");
+        var image = Path.Combine(_root, "volume.dmg");
+        var volume = Path.Combine(_root, "volume");
+        Directory.CreateDirectory(volume);
+        Run("hdiutil", "create", "-size", "40m", "-fs", fileSystem, "-volname", "TRASHTEST", image);
+        Run("hdiutil", "attach", image, "-nobrowse", "-mountpoint", volume);
+        try
+        {
+            var file = Path.Combine(volume, "r\u00e9sum\u00e9 \uac00\ub098.txt");
+            File.WriteAllText(file, "content");
+            foreach (var given in new[] { file, file.Normalize(NormalizationForm.FormD) })
+            {
+                var trashed = Trash.Move(given);
+                Assert.False(File.Exists(file));
+                Assert.Equal("content", File.ReadAllText(trashed.TrashPath));
+                Trash.PutBack(trashed with { OriginalPath = file });
+                Assert.Equal("content", File.ReadAllText(file));
+            }
+
+            var folder = Path.Combine(volume, "\uc0ac\uc9c4");
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder, "p.txt"), "x");
+            Trash.PutBack(Trash.Move(folder));
+            Assert.True(File.Exists(Path.Combine(folder, "p.txt")));
+        }
+        finally { Run("hdiutil", "detach", volume, "-force"); }
+
+        static void Run(string program, params string[] arguments)
+        {
+            using var process = Process.Start(new ProcessStartInfo(program, arguments) { RedirectStandardOutput = true, RedirectStandardError = true })!;
+            var output = process.StandardOutput.ReadToEndAsync();
+            var error = process.StandardError.ReadToEnd();
+            process.WaitForExit();
+            Assert.True(process.ExitCode == 0, $"{program} {arguments[0]}: {error}{output.Result}");
         }
     }
 

@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Text;
 
 namespace DesktopHost.Files;
 
@@ -27,12 +28,12 @@ internal static partial class MacTrash
         var pool = objc_autoreleasePoolPush();
         try
         {
-            var nsString = objc_getClass("NSString");
             var nsUrl = objc_getClass("NSURL");
             var nsFileManager = objc_getClass("NSFileManager");
 
-            var path = StringArg(nsString, fullPath);
-            var url = SendPtr(nsUrl, Selector("fileURLWithPath:"), path);
+            // The path goes in as the bytes the volume keeps. fileURLWithPath: decomposes the name (é → e + accent), which APFS and HFS+ open
+            // all the same; FAT and exFAT compare what is stored, so a composed name written there — what Windows writes — was «not found».
+            var url = UrlOfStored(nsUrl, StoredSpelling(fullPath), IsFolder(fullPath));
             var manager = SendPtr(nsFileManager, Selector("defaultManager"));
             if (url == 0 || manager == 0)
                 throw new TrashException(TrashException.Refused, "The system could not describe this item to the Trash.");
@@ -63,10 +64,45 @@ internal static partial class MacTrash
         return new TrashException(reason, text);
     }
 
-    private static nint StringArg(nint nsString, string value)
+    /// <summary>
+    /// The full path as the volume keeps it, asked of the item itself: a folder's listing decomposes the names of a FAT volume, so it does
+    /// not say which spelling is stored. The path as given when the volume does not answer.
+    /// </summary>
+    private static string StoredSpelling(string fullPath)
     {
-        var utf8 = Marshal.StringToCoTaskMemUTF8(value);
-        try { return SendPtr(nsString, Selector("stringWithUTF8String:"), utf8); }
+        var request = new AttributeList { BitmapCount = 5, CommonAttributes = FullPathAttribute };
+        var answer = new byte[8192];
+        if (getattrlist(fullPath, ref request, answer, (nuint)answer.Length, NoFollow) != 0) return fullPath;
+        // The whole length, then a reference to the text: its offset from the reference, and its length with the closing zero.
+        var start = 4 + BitConverter.ToInt32(answer, 4);
+        var length = BitConverter.ToInt32(answer, 8) - 1;
+        return start < 12 || length <= 0 || start + length > answer.Length ? fullPath : Encoding.UTF8.GetString(answer, start, length);
+    }
+
+    private const uint FullPathAttribute = 0x08000000;   // ATTR_CMN_FULLPATH
+    private const uint NoFollow = 1;                     // FSOPT_NOFOLLOW
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AttributeList
+    {
+        public ushort BitmapCount;
+        public ushort Reserved;
+        public uint CommonAttributes, VolumeAttributes, DirectoryAttributes, FileAttributes, ForkAttributes;
+    }
+
+    [LibraryImport("libSystem.dylib", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int getattrlist(string path, ref AttributeList attributes, [Out] byte[] answer, nuint size, uint options);
+
+    /// <summary>A link to a folder is an item of its own: it goes to the Trash, not what it leads to.</summary>
+    private static bool IsFolder(string fullPath) => Directory.Exists(fullPath) && new DirectoryInfo(fullPath).LinkTarget is null;
+
+    private static nint UrlOfStored(nint nsUrl, string storedPath, bool isDirectory)
+    {
+        var utf8 = Marshal.StringToCoTaskMemUTF8(storedPath);
+        try
+        {
+            return SendUrl(nsUrl, Selector("fileURLWithFileSystemRepresentation:isDirectory:relativeToURL:"), utf8, isDirectory ? (byte)1 : (byte)0, 0);
+        }
         finally { Marshal.FreeCoTaskMem(utf8); }
     }
 
@@ -96,7 +132,7 @@ internal static partial class MacTrash
     private static partial nint SendPtr(nint receiver, nint selector);
 
     [LibraryImport(ObjC, EntryPoint = "objc_msgSend")]
-    private static partial nint SendPtr(nint receiver, nint selector, nint arg);
+    private static partial nint SendUrl(nint receiver, nint selector, nint path, byte isDirectory, nint relativeTo);
 
     [LibraryImport(ObjC, EntryPoint = "objc_msgSend")]
     private static partial long SendLong(nint receiver, nint selector);

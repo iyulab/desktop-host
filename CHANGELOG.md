@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `Trash.Move` on macOS moves a file or folder whose name has Korean, accented or other composable characters on a FAT32 or exFAT volume.
+  Such a volume finds a name by the code points it stores, and the name was handed to the system decomposed, so a name written composed
+  (as Windows writes it) was refused with «doesn't exist». The name goes in as the volume stores it.
+
 ## [0.9.1] - 2026-12-09
 
 ### Fixed
