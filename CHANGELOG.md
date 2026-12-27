@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-27
+
 ### Changed
 
 - **Breaking** `RestartPolicy.IsPermanentExit` is a `Func<RunEnd, bool>` (was `Func<int, bool>`). `RunEnd` carries the exit code, whether the
@@ -250,7 +252,9 @@ All notable changes to this project are documented here. The format follows
   best-effort `TryDeleteFile` / `TryDeleteDirectory`.
 - `DesktopHost.Files`: `FileLockHolders` — names the processes holding a file open, via the Windows Restart Manager.
 
-[Unreleased]: https://github.com/iyulab/desktop-host/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/iyulab/desktop-host/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/iyulab/desktop-host/compare/v0.9.2...v0.10.0
+[0.9.2]: https://github.com/iyulab/desktop-host/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/iyulab/desktop-host/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/iyulab/desktop-host/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/iyulab/desktop-host/compare/v0.7.0...v0.8.0
