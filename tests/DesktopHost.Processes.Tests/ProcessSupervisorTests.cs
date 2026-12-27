@@ -412,6 +412,24 @@ public sealed class ProcessSupervisorTests
     }
 
     [Fact]
+    public void The_safe_environment_keeps_the_setting_that_leaves_the_current_directory_out_of_program_search()
+    {
+        const string name = "NoDefaultCurrentDirectoryInExePath";
+        var saved = Environment.GetEnvironmentVariable(name);
+        try
+        {
+            Environment.SetEnvironmentVariable(name, "1");
+            Assert.Equal("1", SupervisedCommand.SafeEnvironment()[name]);
+            Environment.SetEnvironmentVariable(name, null);
+            Assert.False(SupervisedCommand.SafeEnvironment().ContainsKey(name)); // carried, never set for the caller
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(name, saved);
+        }
+    }
+
+    [Fact]
     public void The_unhandled_managed_exception_code_is_named()
     {
         Assert.True(ExitCodes.IsUnhandledManagedException(unchecked((int)0xE0434352)));

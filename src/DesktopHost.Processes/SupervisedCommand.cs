@@ -17,13 +17,14 @@ public sealed record SupervisedCommand(
     string? WorkingDirectory = null)
 {
     /// <summary>
-    /// The variables a child may inherit without asking: where to find programs and native libraries, a temp
+    /// The variables a child may inherit without asking: where to find programs and native libraries (on Windows also whether
+    /// a bare program name is looked for in the current directory), a temp
     /// directory, the user's profile folders, the locale, and where the .NET runtime lives when it is not at its
     /// default location. Paths and settings, never credentials.
     /// </summary>
     public static IReadOnlyList<string> SafeEnvironmentVariables { get; } =
     [
-        "PATH", "PATHEXT",
+        "PATH", "PATHEXT", "NoDefaultCurrentDirectoryInExePath",
         "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC",
         "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "HOME",
         "TEMP", "TMP", "TMPDIR",

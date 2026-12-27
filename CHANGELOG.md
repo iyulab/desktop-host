@@ -11,6 +11,8 @@ All notable changes to this project are documented here. The format follows
 - `AtomicFile.ReadAllTextShared`, `ReadLinesShared` and their `…Async` and `…IfExists` forms try a refused open again for up to 300 ms. On
   Windows a read that landed on the instant another process replaced or briefly held the file failed with «access denied» or a sharing
   violation, while the write waited. A missing file is still answered at once, and a refusal that lasts is thrown as before.
+- A supervised child keeps the starting process's `NoDefaultCurrentDirectoryInExePath` (Windows): `SupervisedCommand.SafeEnvironment()`
+  left it out, so a child of a process that had set it looked for a bare program name in its current directory again.
 
 ## [0.9.2] - 2026-12-24
 
