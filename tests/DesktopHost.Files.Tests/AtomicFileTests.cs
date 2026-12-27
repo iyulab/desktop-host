@@ -377,4 +377,77 @@ public sealed class AtomicFileTests : IDisposable
         Assert.Throws<IOException>(() => AtomicFile.ReadAllTextSharedIfExists(path));
         await Assert.ThrowsAsync<IOException>(() => AtomicFile.ReadAllTextSharedIfExistsAsync(path));
     }
+
+    [Fact]
+    public async Task A_shared_read_outlasts_a_refusal_that_ends_within_its_window()
+    {
+        var path = Path.Combine(_dir, "settings.json");
+        await File.WriteAllTextAsync(path, "{}");
+
+        // The holder lets go in the pause after the first refusal, so the second attempt decides — no clock involved.
+        var pauses = 0;
+        var holder = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        using (var stream = AtomicFile.OpenShared(path, FileOptions.None, _ => { pauses++; holder.Dispose(); }))
+            Assert.Equal(2, stream.Length);
+        Assert.Equal(1, pauses);
+
+        holder = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        await using (var stream = await AtomicFile.OpenSharedAsync(path, (_, _) => { pauses++; holder.Dispose(); return Task.CompletedTask; }, default))
+            Assert.Equal(2, stream.Length);
+        Assert.Equal(2, pauses);
+    }
+
+    [Fact]
+    public async Task A_shared_read_does_not_wait_for_a_file_that_is_not_there()
+    {
+        var path = Path.Combine(_dir, "absent.json");
+        var pauses = 0;
+        Assert.Throws<FileNotFoundException>(() => AtomicFile.OpenShared(path, FileOptions.None, _ => pauses++));
+        Assert.Throws<DirectoryNotFoundException>(() => AtomicFile.OpenShared(Path.Combine(_dir, "no-such-dir", "a.json"), FileOptions.None, _ => pauses++));
+        await Assert.ThrowsAsync<FileNotFoundException>(() => AtomicFile.OpenSharedAsync(path, (_, _) => { pauses++; return Task.CompletedTask; }, default));
+        Assert.Equal(0, pauses);
+    }
+
+    [Fact]
+    public void An_access_denied_open_is_waited_on_only_where_a_replace_can_cause_one()
+    {
+        Assert.Equal(OperatingSystem.IsWindows(), AtomicFile.OpenRefused(new UnauthorizedAccessException()));
+        Assert.True(AtomicFile.OpenRefused(new IOException("in use")));
+    }
+
+    [Fact]
+    public async Task Every_shared_read_waits_out_a_holder_that_lets_go()
+    {
+        var path = Path.Combine(_dir, "log.jsonl");
+        await File.WriteAllTextAsync(path, "a\n");
+        Func<Task<string>>[] reads =
+        [
+            () => Task.FromResult(AtomicFile.ReadAllTextShared(path)),
+            () => AtomicFile.ReadAllTextSharedAsync(path),
+            () => Task.FromResult(AtomicFile.ReadAllTextSharedIfExists(path)!),
+            async () => (await AtomicFile.ReadAllTextSharedIfExistsAsync(path))!,
+            () => Task.FromResult(AtomicFile.ReadLinesShared(path).Single() + "\n"),
+            async () => (await ToListAsync(AtomicFile.ReadLinesSharedAsync(path))).Single() + "\n",
+            () => Task.FromResult(AtomicFile.ReadLinesSharedIfExists(path).Single() + "\n"),
+            async () => (await ToListAsync(AtomicFile.ReadLinesSharedIfExistsAsync(path))).Single() + "\n",
+        ];
+        foreach (var read in reads)
+        {
+            // Released on a thread of its own, early in the window. A run so slow that the release comes after the window is told
+            // apart from a read that did not wait by asking when the release happened, not by the read's own failure.
+            var holder = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            var releasedAt = TimeSpan.Zero;
+            var release = new Thread(() => { Thread.Sleep(30); holder.Dispose(); releasedAt = started.Elapsed; });
+            release.Start();
+            string? text = null;
+            Exception? refused = null;
+            try { text = await read(); }
+            catch (IOException ex) { refused = ex; }
+            release.Join();
+            if (refused is not null && releasedAt >= AtomicFile.OpenPatience) continue; // the holder outlived the window
+            Assert.Null(refused);
+            Assert.Equal("a\n", text);
+        }
+    }
 }

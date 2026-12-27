@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `AtomicFile.ReadAllTextShared`, `ReadLinesShared` and their `…Async` and `…IfExists` forms try a refused open again for up to 300 ms. On
+  Windows a read that landed on the instant another process replaced or briefly held the file failed with «access denied» or a sharing
+  violation, while the write waited. A missing file is still answered at once, and a refusal that lasts is thrown as before.
+
 ## [0.9.2] - 2026-12-24
 
 ### Fixed

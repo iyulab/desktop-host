@@ -38,6 +38,11 @@ namespace DesktopHost.Files;
 /// use <see cref="ReadAllTextShared"/> and its siblings, which share read, write and delete.
 /// </para>
 /// <para>
+/// Those reads wait out a brief refusal too: on Windows an open can be denied for an instant while the name is being
+/// replaced, or while something from outside the process holds the file. The open is tried again for up to 300 ms, and the
+/// refusal that outlasts it is thrown unchanged. A file that is not there is answered at once.
+/// </para>
+/// <para>
 /// The temp file is a dot-file beside the target (<c>.name.&lt;guid&gt;.tmp</c>): on the same volume, so the swap is
 /// a rename rather than a copy, and unique per write, so two writers never share one. A watcher filtered on the
 /// target's own name still sees the rename onto it.
@@ -54,10 +59,23 @@ public static class AtomicFile
     // two): 15, 30, 60 … ms, none longer than 500 ms. The refusal after the window is the caller's.
     private static readonly TimeSpan SwapPatience = TimeSpan.FromSeconds(2);
 
-    internal static TimeSpan SwapPauseAfter(int attempt)
+    internal static TimeSpan PauseAfter(int attempt)
         => TimeSpan.FromMilliseconds(Math.Min(500, 15 << Math.Min(attempt - 1, 10)));
 
     private static bool SwapRefused(Exception ex) => ex is IOException or UnauthorizedAccessException;
+
+    // A read's window is short: a file that is really denied must still answer soon, and what a read has to outlast is the
+    // instant of a replace or a scanner's glance, not a scan. Same pauses as the swap: 15, 30, 60 … ms.
+    internal static readonly TimeSpan OpenPatience = TimeSpan.FromMilliseconds(300);
+
+    // Absence is an answer, never waited on. Off Windows a rename never refuses an open, so «access denied» there is the
+    // file's own permissions, which no wait changes.
+    internal static bool OpenRefused(Exception ex) => ex switch
+    {
+        FileNotFoundException or DirectoryNotFoundException or PathTooLongException or DriveNotFoundException => false,
+        UnauthorizedAccessException => OperatingSystem.IsWindows(),
+        _ => ex is IOException,
+    };
 
     // Writers to one path take turns within this process. Two swaps racing on the same target make the rename fail
     // faster than the bounded retry can absorb (eight concurrent writers exhausted it). The retry stays for what a
@@ -78,8 +96,7 @@ public static class AtomicFile
     /// <returns>The file's text; the encoding is detected from a byte order mark, UTF-8 otherwise.</returns>
     public static string ReadAllTextShared(string path)
     {
-        using var stream = new FileStream(
-            path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 4096, FileOptions.SequentialScan);
+        using var stream = OpenShared(path, FileOptions.SequentialScan);
         using var reader = new StreamReader(stream, detectEncodingFromByteOrderMarks: true);
         return reader.ReadToEnd();
     }
@@ -89,7 +106,7 @@ public static class AtomicFile
     /// <param name="ct">Cancels the read.</param>
     public static async Task<string> ReadAllTextSharedAsync(string path, CancellationToken ct = default)
     {
-        var stream = OpenAsyncRead(path);
+        var stream = await OpenSharedAsync(path, Task.Delay, ct).ConfigureAwait(false);
         await using (stream.ConfigureAwait(false))
         {
             using var reader = new StreamReader(stream, detectEncodingFromByteOrderMarks: true);
@@ -146,14 +163,14 @@ public static class AtomicFile
     /// <param name="path">The file to read.</param>
     /// <returns>The lines, read lazily; the file is opened at the call and closed when enumeration ends.</returns>
     public static IEnumerable<string> ReadLinesShared(string path)
-        => Lines(new FileStream(
-            path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 4096, FileOptions.SequentialScan));
+        => Lines(OpenShared(path, FileOptions.SequentialScan));
 
     /// <inheritdoc cref="ReadLinesShared"/>
+    /// <remarks>The file is opened by the call itself, so a refused open is waited on in the calling thread (up to 300 ms).</remarks>
     /// <param name="path">The file to read.</param>
     /// <param name="ct">Cancels the enumeration.</param>
     public static IAsyncEnumerable<string> ReadLinesSharedAsync(string path, CancellationToken ct = default)
-        => LinesAsync(OpenAsyncRead(path), ct);
+        => LinesAsync(OpenShared(path, AsyncRead), ct);
 
     /// <summary>
     /// <see cref="ReadLinesShared"/> for a file that may not exist yet: no lines when the file or its directory is
@@ -168,8 +185,7 @@ public static class AtomicFile
         FileStream stream;
         try
         {
-            stream = new FileStream(
-                path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 4096, FileOptions.SequentialScan);
+            stream = OpenShared(path, FileOptions.SequentialScan);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -180,6 +196,7 @@ public static class AtomicFile
     }
 
     /// <inheritdoc cref="ReadLinesSharedIfExists"/>
+    /// <remarks>The file is opened by the call itself, so a refused open is waited on in the calling thread (up to 300 ms).</remarks>
     /// <param name="path">The file to read.</param>
     /// <param name="ct">Cancels the enumeration.</param>
     public static IAsyncEnumerable<string> ReadLinesSharedIfExistsAsync(string path, CancellationToken ct = default)
@@ -187,7 +204,7 @@ public static class AtomicFile
         FileStream stream;
         try
         {
-            stream = OpenAsyncRead(path);
+            stream = OpenShared(path, AsyncRead);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -197,9 +214,33 @@ public static class AtomicFile
         return LinesAsync(stream, ct);
     }
 
-    private static FileStream OpenAsyncRead(string path) => new(
-        path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
-        bufferSize: 4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
+    private const FileOptions AsyncRead = FileOptions.Asynchronous | FileOptions.SequentialScan;
+
+    private static FileStream OpenShared(string path, FileOptions options) => OpenShared(path, options, Thread.Sleep);
+
+    // The one open behind every shared read, tried again within OpenPatience. The pause is passed in so a test can decide
+    // what happens between two attempts.
+    internal static FileStream OpenShared(string path, FileOptions options, Action<TimeSpan> pause)
+    {
+        FileStream? stream = null;
+        var started = Stopwatch.GetTimestamp();
+        FileRetry.Patiently(
+            () => stream = OpenOnce(path, options), OpenPatience, PauseAfter, OpenRefused, () => Stopwatch.GetElapsedTime(started), pause);
+        return stream!;
+    }
+
+    internal static async Task<FileStream> OpenSharedAsync(string path, Func<TimeSpan, CancellationToken, Task> pause, CancellationToken ct)
+    {
+        FileStream? stream = null;
+        var started = Stopwatch.GetTimestamp();
+        await FileRetry.PatientlyAsync(
+            () => stream = OpenOnce(path, AsyncRead), OpenPatience, PauseAfter, OpenRefused, () => Stopwatch.GetElapsedTime(started), pause, ct: ct)
+            .ConfigureAwait(false);
+        return stream!;
+    }
+
+    private static FileStream OpenOnce(string path, FileOptions options) => new(
+        path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 4096, options);
 
     // The iterators own the stream they are handed and dispose of it when enumeration ends or is abandoned.
     private static IEnumerable<string> Lines(FileStream stream)
@@ -255,7 +296,7 @@ public static class AtomicFile
             var swap = new SwapAttempts(path, temp);
             try
             {
-                FileRetry.Patiently(swap.Attempt, SwapPatience, SwapPauseAfter, SwapRefused, swap.Elapsed, Thread.Sleep, swap.Refused);
+                FileRetry.Patiently(swap.Attempt, SwapPatience, PauseAfter, SwapRefused, swap.Elapsed, Thread.Sleep, swap.Refused);
             }
             catch (Exception ex) when (SwapRefused(ex))
             {
@@ -298,7 +339,7 @@ public static class AtomicFile
             try
             {
                 await FileRetry.PatientlyAsync(
-                    swap.Attempt, SwapPatience, SwapPauseAfter, SwapRefused, swap.Elapsed, Task.Delay, swap.Refused, ct)
+                    swap.Attempt, SwapPatience, PauseAfter, SwapRefused, swap.Elapsed, Task.Delay, swap.Refused, ct)
                     .ConfigureAwait(false);
             }
             catch (Exception ex) when (SwapRefused(ex))

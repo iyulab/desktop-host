@@ -30,7 +30,7 @@ public sealed class FileRetryWindowTests
         JsonElement.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "cases", "file-retry.json")));
 
     private static Func<int, TimeSpan> PauseAfter(string schedule) => schedule == "swap"
-        ? AtomicFile.SwapPauseAfter
+        ? AtomicFile.PauseAfter
         : (FileRetryOptions.Default with { PauseStep = TimeSpan.FromMilliseconds(int.Parse(schedule["linear ".Length..], System.Globalization.CultureInfo.InvariantCulture)) }).PauseAfter;
 
     [Theory]
