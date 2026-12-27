@@ -112,7 +112,7 @@ which keeps them from outliving the host.
   own way before killing its whole tree. A process replaced on request or stopped never triggers a restart; events are
   raised outside the supervisor's lock, so a handler can call back in.
 - `ProcessSupervisorOptions` — `Command` (resolved at each start; the child gets only the environment it names), `Ready` +
-  `ReadyTimeout`, `RestartPolicy` (`Delays`, `StableAfter`, `IsPermanentExit`), `StopPolicy` (`GracefulStop`,
+  `ReadyTimeout`, `RestartPolicy` (`Delays`, `StableAfter`, `IsPermanentExit` — told the exit code, whether the run became ready and how long it ran), `StopPolicy` (`GracefulStop`,
   `GracefulTimeout`, `CloseMainWindow`), `LivenessPolicy` (below), `Guardian` (share one per host), `ChildOutlivesSupervisor`
   (below), `OutputEncoding` (how the child's output and error are read — set UTF-8 for a child that writes it; Windows'
   default is the console code page), `Logger`, `StderrLogLevel` (`None` for a chatty child whose lines the caller sorts),

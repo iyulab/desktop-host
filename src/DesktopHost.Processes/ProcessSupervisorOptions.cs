@@ -18,11 +18,13 @@ public sealed class RestartPolicy
     public TimeSpan StableAfter { get; set; } = TimeSpan.FromMinutes(2);
 
     /// <summary>
-    /// Says that an exit code means a new start would fail the same way — the supervisor gives up at once. <c>null</c>
-    /// treats every exit code as worth a restart. <see cref="ExitCodes.IsUnhandledManagedException"/> is one such
-    /// predicate.
+    /// Says that the way a run ended means a new start would fail the same way — the supervisor gives up at once. <c>null</c>
+    /// treats every exit as worth a restart. The same code can mean either, depending on when it came: an unhandled exception
+    /// before the child was ever ready is usually there again at the next start, the same one after hours of work is a crash
+    /// to restart from — <c>end => !end.BecameReady &amp;&amp; ExitCodes.IsUnhandledManagedException(end.ExitCode)</c>. Asked only
+    /// about a run that ended on its own, not one the supervisor ended (<see cref="RunFailure"/>).
     /// </summary>
-    public Func<int, bool>? IsPermanentExit { get; set; }
+    public Func<RunEnd, bool>? IsPermanentExit { get; set; }
 
     /// <summary>
     /// Whether a run that never became ready — <see cref="ProcessSupervisorOptions.Ready"/> failed or
@@ -33,6 +35,15 @@ public sealed class RestartPolicy
     /// </summary>
     public bool RestartAfterNotReady { get; set; } = true;
 }
+
+/// <summary>How a run that ended on its own went, for <see cref="RestartPolicy.IsPermanentExit"/>.</summary>
+/// <param name="ExitCode">The code the child exited with.</param>
+/// <param name="BecameReady">
+/// Whether the run had become ready (<see cref="ProcessSupervisorOptions.Ready"/> had finished) before it ended; a child with no ready
+/// check is ready as soon as it is started.
+/// </param>
+/// <param name="Uptime">How long it ran, from its start.</param>
+public sealed record RunEnd(int ExitCode, bool BecameReady, TimeSpan Uptime);
 
 /// <summary>How a running child is stopped: the caller's own way first, then the window's close, then the tree.</summary>
 public sealed class StopPolicy
@@ -201,6 +212,6 @@ public static class ExitCodes
     /// </summary>
     public const int UnhandledManagedException = unchecked((int)0xE0434352);
 
-    /// <summary>A <see cref="RestartPolicy.IsPermanentExit"/> predicate for <see cref="UnhandledManagedException"/>.</summary>
+    /// <summary>Whether <paramref name="exitCode"/> is <see cref="UnhandledManagedException"/> — for a <see cref="RestartPolicy.IsPermanentExit"/>.</summary>
     public static bool IsUnhandledManagedException(int exitCode) => exitCode == UnhandledManagedException;
 }

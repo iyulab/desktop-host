@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking** `RestartPolicy.IsPermanentExit` is a `Func<RunEnd, bool>` (was `Func<int, bool>`). `RunEnd` carries the exit code, whether the
+  run had become ready, and how long it ran, so a predicate can give up on a code that ended the child before it was ever ready and restart
+  after the same code hours later. Migration: `code => …` becomes `end => …` on `end.ExitCode`; `= ExitCodes.IsUnhandledManagedException`
+  becomes `end => ExitCodes.IsUnhandledManagedException(end.ExitCode)`, usually with `!end.BecameReady &&` in front.
+
 ### Fixed
 
 - `AtomicFile.ReadAllTextShared`, `ReadLinesShared` and their `…Async` and `…IfExists` forms try a refused open again for up to 300 ms. On

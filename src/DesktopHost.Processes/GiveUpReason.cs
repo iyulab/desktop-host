@@ -10,7 +10,7 @@ public enum GiveUpKind
     StartFailed,
 
     /// <summary>
-    /// The policy says a new start would end the same way: the child exited with a code <see cref="RestartPolicy.IsPermanentExit"/>
+    /// The policy says a new start would end the same way: the child exited in a way <see cref="RestartPolicy.IsPermanentExit"/>
     /// calls permanent, or it never became ready and <see cref="RestartPolicy.RestartAfterNotReady"/> is off
     /// (<see cref="GiveUpReason.LastRunFailure"/> tells the two apart).
     /// </summary>

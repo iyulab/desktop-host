@@ -67,6 +67,7 @@ public sealed partial class ProcessSupervisor : IAsyncDisposable
     private int _generation;
     private int _consecutiveFailures;
     private DateTimeOffset _lastStart;
+    private bool _becameReady;
     private string? _runFailure;
     private RunFailure _runFailureKind;
     private int? _exitCodeAtKill;
@@ -292,6 +293,7 @@ public sealed partial class ProcessSupervisor : IAsyncDisposable
         var generation = ++_generation;
         _process = process;
         _lastStart = _clock.GetUtcNow();
+        _becameReady = false;
         _runFailure = null;
         _runFailureKind = RunFailure.None;
         _runStopStage = null;
@@ -379,6 +381,7 @@ public sealed partial class ProcessSupervisor : IAsyncDisposable
             }
         }
 
+        _becameReady = true;
         SetState(ProcessState.Running);
         if (_options.Liveness is { } liveness) _ = WatchLivenessAsync(process, generation, liveness, lifetime);
     }
@@ -554,7 +557,7 @@ public sealed partial class ProcessSupervisor : IAsyncDisposable
             var uptime = _clock.GetUtcNow() - _lastStart;
             if (uptime >= _options.Restart.StableAfter) _consecutiveFailures = 0;
             var permanent = _runFailure is null
-                ? _options.Restart.IsPermanentExit?.Invoke(code) == true
+                ? _options.Restart.IsPermanentExit?.Invoke(new RunEnd(code, _becameReady, uptime)) == true
                 : _runFailureKind == RunFailure.NotReady && !_options.Restart.RestartAfterNotReady;
             var delays = _options.Restart.Delays;
             var restart = !permanent && _consecutiveFailures < delays.Count;

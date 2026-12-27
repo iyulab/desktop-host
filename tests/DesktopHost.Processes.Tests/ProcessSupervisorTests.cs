@@ -399,7 +399,7 @@ public sealed class ProcessSupervisorTests
     {
         var gaveUp = new TaskCompletionSource<GiveUpReason>(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var supervisor = new ProcessSupervisor(Options(() => Child("exit", "7"),
-            o => o.Restart.IsPermanentExit = code => code == 7));
+            o => o.Restart.IsPermanentExit = end => end.ExitCode == 7));
         supervisor.GaveUp += reason => gaveUp.TrySetResult(reason);
 
         await supervisor.StartAsync(TestContext.Current.CancellationToken);
@@ -409,6 +409,47 @@ public sealed class ProcessSupervisorTests
         Assert.Contains("would not change", reason.Message, StringComparison.Ordinal);
         Assert.Equal(GiveUpKind.Permanent, reason.Kind);
         Assert.Equal(RunFailure.None, reason.LastRunFailure);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_predicate_is_told_whether_the_run_became_ready_and_how_long_it_ran(bool ready)
+    {
+        var ended = new TaskCompletionSource<RunEnd>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var supervisor = new ProcessSupervisor(Options(() => ready ? Child("ready", "sleep", "300", "exit", "7") : Child("exit", "7"), o =>
+        {
+            o.Restart.Delays = [];
+            o.Restart.IsPermanentExit = end => { ended.TrySetResult(end); return false; };
+            o.ReadyTimeout = null;
+            o.Ready = ready ? ReadyLine(new ConcurrentQueue<Process>()) : (_, _) => new TaskCompletionSource().Task;
+        }));
+
+        await supervisor.StartAsync(TestContext.Current.CancellationToken).WaitAsync(Patience, TestContext.Current.CancellationToken);
+        var end = await ended.Task.WaitAsync(Patience, TestContext.Current.CancellationToken);
+
+        Assert.Equal((7, ready), (end.ExitCode, end.BecameReady));
+        Assert.True(end.Uptime > TimeSpan.Zero);
+    }
+
+    [Fact]
+    public async Task A_restart_after_a_ready_run_is_not_told_it_became_ready_again()
+    {
+        var ends = new ConcurrentQueue<RunEnd>();
+        var starts = 0;
+        await using var supervisor = new ProcessSupervisor(Options(() => Child("exit", "7"), o =>
+        {
+            o.Restart.Delays = [TimeSpan.FromMilliseconds(20)];
+            o.Restart.IsPermanentExit = end => { ends.Enqueue(end); return false; };
+            o.ReadyTimeout = null;
+            // Ready at once the first time, never the second: the fact belongs to the run, not to the supervisor.
+            o.Ready = (_, _) => Interlocked.Increment(ref starts) == 1 ? Task.CompletedTask : new TaskCompletionSource().Task;
+        }));
+
+        await supervisor.StartAsync(TestContext.Current.CancellationToken).WaitAsync(Patience, TestContext.Current.CancellationToken);
+        await Eventually(() => ends.Count == 2);
+
+        Assert.Equal([true, false], ends.Select(e => e.BecameReady));
     }
 
     [Fact]
@@ -529,7 +570,7 @@ public sealed class ProcessSupervisorTests
         {
             o.Restart.Delays = [];
             o.Restart.RestartAfterNotReady = false; // a not-ready verdict would be Permanent + NotReady
-            if (permanentCode) o.Restart.IsPermanentExit = code => code == 7;
+            if (permanentCode) o.Restart.IsPermanentExit = end => end.ExitCode == 7;
             o.ReadyTimeout = null; // no limit: only the exit can end this wait
             o.Ready = (_, _) => new TaskCompletionSource().Task; // ignores its token on purpose
         }));
